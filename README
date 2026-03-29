@@ -1,0 +1,7 @@
+containers.yaml Ansible playbook installs Podman and sets up Opensearch and Opensearch Dahsboards
+containers.
+
+This playbook configures Opensearch security and TLS settings, and creates internal users file for admin role.
+
+1.key_dir directory should be created in advance.
+2.TLS certificate files should be already created and placed in key_dir directory.
