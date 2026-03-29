@@ -1,0 +1,131 @@
+ - user: centos
+   gather_facts: true
+   hosts: all
+   become: true
+   collections:
+    - containers.podman
+   vars:
+     key_dir: "/home/centos/keys"
+     domain: "domain_example.com"
+     username: "admin"
+     password: "secret_password"
+     hashed_password: "$example1password2"   
+     volume_mounts:
+       - "{{ key_dir }}/fullchain.pem:/usr/share/opensearch/config/fullchain.pem:Z"
+       - "{{ key_dir }}/privkey.pem:/usr/share/opensearch/config/privkey.pem:Z"
+       - "{{ key_dir }}/opensearch.yml:/usr/share/opensearch/config/opensearch.yml:Z"
+       - "{{ key_dir }}/internal_users.yml:/usr/share/opensearch/config/opensearch-security/internal_users.yml:Z"
+       - "{{ key_dir }}/tls-ca-bundle.pem:/usr/share/opensearch/config/tls-ca-bundle.pem:Z"
+
+   tasks:
+    - name: Installing podman
+      ansible.builtin.yum:
+        name: podman
+        state: present
+
+    - name: Check if key_dir directory exists
+      stat:
+        path: "{{ key_dir }}"
+      register: check_dir
+
+    - name: Stop if key_dir does not exist
+      fail:
+        msg: "The key_dir does not exist"
+      when: not check_dir.stat.exists
+
+    - name: Disable swap
+      ansible.builtin.command:
+        cmd: swapoff -a
+
+    - name: Pull opensearch
+      containers.podman.podman_image:
+        name: docker.io/opensearchproject/opensearch:latest
+        pull: yes
+
+    - name: Pull opensearch dashboard
+      containers.podman.podman_image:
+        name: docker.io/opensearchproject/opensearch-dashboards:latest
+        pull: yes
+
+
+    - name: Creating opensearch.yml file
+      ansible.builtin.copy:
+        dest: "{{ key_dir }}/opensearch.yml"
+        content: |
+          plugins.security.ssl.transport.pemcert_filepath: /usr/share/opensearch/config/fullchain.pem
+          plugins.security.ssl.transport.pemkey_filepath: /usr/share/opensearch/config/privkey.pem
+          plugins.security.ssl.transport.pemtrustedcas_filepath: /usr/share/opensearch/config/tls-ca-bundle.pem
+          plugins.security.ssl.transport.enforce_hostname_verification: false
+          plugins.security.ssl.http.enabled: true
+          plugins.security.ssl.http.pemcert_filepath: /usr/share/opensearch/config/fullchain.pem
+          plugins.security.ssl.http.pemkey_filepath: /usr/share/opensearch/config/privkey.pem
+          plugins.security.ssl.http.pemtrustedcas_filepath: /usr/share/opensearch/config/tls-ca-bundle.pem
+          plugins.security.allow_default_init_securityindex: true
+          plugins.security.authcz.admin_dn:
+            - CN={{ domain }}
+          plugins.security.audit.type: internal_opensearch
+          plugins.security.enable_snapshot_restore_privilege: true
+          plugins.security.check_snapshot_restore_write_privileges: true
+          plugins.security.restapi.roles_enabled: ["all_access", "security_rest_api_access"]
+          cluster.routing.allocation.disk.threshold_enabled: false
+          opendistro_security.audit.config.disabled_rest_categories: NONE
+          opendistro_security.audit.config.disabled_transport_categories: NONE
+
+    - name: Creating dashboards.yml
+      become: true
+      ansible.builtin.copy:
+        dest: "{{ key_dir }}/opensearch_dashboards.yml"
+        content: |
+          server.host: '0.0.0.0'
+          server.ssl.enabled: true
+          server.ssl.certificate: /usr/share/opensearch-dashboards/config/fullchain.pem
+          server.ssl.key: /usr/share/opensearch-dashboards/config/privkey.pem
+          opensearch.hosts: ["https://{{ domain }}:9200"]
+          opensearch.ssl.verificationMode: full
+          opensearch.ssl.certificateAuthorities: /usr/share/opensearch-dashboards/config/tls-ca-bundle.pem
+          opensearch.username: "{{ username }}"
+          opensearch.password: "{{ password }}"
+
+    - name: Creating internal_users.yml
+      become: true
+      ansible.builtin.copy:
+        dest: "{{ key_dir }}/internal_users.yml"
+        content: |
+          _meta:
+            type: "internalusers"
+            config_version: 2
+          admin:
+            hash: "{{ hashed_password }}"
+            reserved: true
+            backend_roles:
+              - "admin"
+            description: "Admin user"
+
+    - name: Start opensearch container
+      containers.podman.podman_container:
+        name: opensearch
+        image: docker.io/opensearchproject/opensearch:latest
+        restart_policy: always
+        ports:
+          - "9200:9200"
+          - "9600:9600"
+        env:
+          network.host: "0.0.0.0"
+          discovery.type: "single-node"
+          OPENSEARCH_INITIAL_ADMIN_PASSWORD: "{{ password }}"
+        volumes: "{{ volume_mounts }}"
+        state: started
+
+    - name: Start dashboards container
+      containers.podman.podman_container:
+        name: opensearch_dashboards
+        image: docker.io/opensearchproject/opensearch-dashboards:latest
+        restart_policy: always
+        ports:
+          - "5601:5601"
+        volumes:
+          - "{{ key_dir }}/fullchain.pem:/usr/share/opensearch-dashboards/config/fullchain.pem:Z"
+          - "{{ key_dir }}/privkey.pem:/usr/share/opensearch-dashboards/config/privkey.pem:Z"
+          - "{{ key_dir }}/opensearch_dashboards.yml:/usr/share/opensearch-dashboards/config/opensearch_dashboards.yml:Z"
+          - "{{ key_dir }}/tls-ca-bundle.pem:/usr/share/opensearch-dashboards/config/tls-ca-bundle.pem:Z"
+        state: started
